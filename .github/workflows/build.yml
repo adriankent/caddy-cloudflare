@@ -1,0 +1,107 @@
+name: Build and Push
+
+# Builds the image and pushes it to GHCR. It does not deploy anything.
+#
+# The scheduled run watches upstream for a new Caddy release and builds an image
+# for it. Consumers move when they change their pinned tag, not when this runs.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Dockerfile"
+      - ".github/workflows/build.yml"
+
+  schedule:
+    # Mondays 05:00 UTC — checks for a newer upstream Caddy release.
+    - cron: "0 5 * * 1"
+
+  workflow_dispatch:
+    inputs:
+      caddy_version:
+        description: "Caddy version to build (blank = the pin in the Dockerfile)"
+        required: false
+        type: string
+
+env:
+  IMAGE: ghcr.io/adriankent/caddy-cloudflare
+
+jobs:
+  resolve-version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.pick.outputs.version }}
+      should_build: ${{ steps.pick.outputs.should_build }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Decide which Caddy version to build
+        id: pick
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_VERSION: ${{ inputs.caddy_version }}
+        run: |
+          set -euo pipefail
+
+          pinned=$(grep -oP '^ARG CADDY_VERSION=\K.*' Dockerfile)
+          echo "pinned in Dockerfile: $pinned"
+
+          if [ -n "${INPUT_VERSION}" ]; then
+            version="${INPUT_VERSION}"
+          elif [ "${{ github.event_name }}" = "schedule" ]; then
+            version=$(gh release view --repo caddyserver/caddy \
+                        --json tagName --jq '.tagName' | sed 's/^v//')
+            echo "latest upstream: $version"
+          else
+            version="$pinned"
+          fi
+
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+          # The "already published" check applies ONLY to the scheduled run,
+          # whose job is to notice a new upstream release and otherwise do
+          # nothing. A push or manual dispatch must always rebuild: the
+          # Dockerfile can change meaningfully without CADDY_VERSION moving
+          # (labels, build flags, an added module), and skipping those would
+          # publish nothing while reporting success.
+          if [ "${{ github.event_name }}" = "schedule" ] \
+             && docker manifest inspect "${IMAGE}:${version}" >/dev/null 2>&1; then
+            echo "${IMAGE}:${version} already published — nothing to do"
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-and-push:
+    needs: resolve-version
+    if: needs.resolve-version.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: true
+          build-args: |
+            CADDY_VERSION=${{ needs.resolve-version.outputs.version }}
+          # Version tag only, no `latest` — a floating tag on a reverse proxy
+          # lets an unrelated redeploy silently change it.
+          tags: |
+            ghcr.io/adriankent/caddy-cloudflare:${{ needs.resolve-version.outputs.version }}
+
+      - name: Summary
+        run: |
+          echo "### Built \`${IMAGE}:${{ needs.resolve-version.outputs.version }}\`" >> "$GITHUB_STEP_SUMMARY"
