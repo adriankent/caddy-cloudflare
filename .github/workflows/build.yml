@@ -65,8 +65,8 @@ jobs:
           # (labels, build flags, an added module), and skipping those would
           # publish nothing while reporting success.
           if [ "${{ github.event_name }}" = "schedule" ] \
-             && docker manifest inspect "${IMAGE}:${version}" >/dev/null 2>&1; then
-            echo "${IMAGE}:${version} already published — nothing to do"
+             && docker manifest inspect "${IMAGE}:${version}-l4.1" >/dev/null 2>&1; then
+            echo "${IMAGE}:${version}-l4.1 already published — nothing to do"
             echo "should_build=false" >> "$GITHUB_OUTPUT"
           else
             echo "should_build=true" >> "$GITHUB_OUTPUT"
@@ -90,18 +90,34 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push
+      - name: Build candidate image
         uses: docker/build-push-action@v5
         with:
           context: .
-          push: true
+          load: true
           build-args: |
             CADDY_VERSION=${{ needs.resolve-version.outputs.version }}
           # Version tag only, no `latest` — a floating tag on a reverse proxy
           # lets an unrelated redeploy silently change it.
           tags: |
-            ghcr.io/adriankent/caddy-cloudflare:${{ needs.resolve-version.outputs.version }}
+            ghcr.io/adriankent/caddy-cloudflare:${{ needs.resolve-version.outputs.version }}-l4.1
+
+      - name: Check Caddy binary and modules
+        env:
+          CADDY_VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          ref="${IMAGE}:${CADDY_VERSION}-l4.1"
+          docker run --rm "$ref" caddy version | grep -F "v${CADDY_VERSION}"
+          modules=$(docker run --rm "$ref" caddy list-modules)
+          grep -Fx 'dns.providers.cloudflare' <<< "$modules"
+          grep -Fx 'layer4.handlers.proxy' <<< "$modules"
+
+      - name: Publish validated image
+        env:
+          CADDY_VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: docker push "${IMAGE}:${CADDY_VERSION}-l4.1"
 
       - name: Summary
         run: |
-          echo "### Built \`${IMAGE}:${{ needs.resolve-version.outputs.version }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Built \`${IMAGE}:${{ needs.resolve-version.outputs.version }}-l4.1\`" >> "$GITHUB_STEP_SUMMARY"

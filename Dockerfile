@@ -1,4 +1,4 @@
-# Caddy + the Cloudflare DNS plugin.
+# Caddy with Cloudflare DNS and Layer 4 TCP proxying.
 #
 # Stock caddy cannot do DNS-01 with Cloudflare — the DNS provider modules are
 # not compiled into the official image. A Caddyfile containing `acme_dns
@@ -13,20 +13,20 @@
 # service behind it, and it fails at the worst possible moment — after the old
 # containers are already gone.
 #
-# CADDY_VERSION is the single input. Bumping it publishes a new image; it does
+# CADDY_VERSION pins the Caddy binary and the builder/runtime images. Bumping it publishes a new image; it does
 # not move anything already running. Rolling out is a separate step: change the
 # pinned tag in your compose file, which forces a real container recreate rather
 # than a restart. That distinction matters — a restart keeps the container's
 # original environment, so an image whose internal paths moved can break while
 # apparently running the correct image ID.
-ARG CADDY_VERSION=2.11.4
+ARG CADDY_VERSION=2.11.7
 
 FROM caddy:${CADDY_VERSION}-builder-alpine AS builder
 
-# Only the Cloudflare DNS provider. The docker-proxy plugin was removed
-# deliberately — it kept attempting container autodiscovery that nothing uses.
-RUN xcaddy build \
-    --with github.com/caddy-dns/cloudflare
+ARG CADDY_VERSION
+RUN GOTOOLCHAIN=auto xcaddy build "v${CADDY_VERSION}" \
+    --with github.com/caddy-dns/cloudflare \
+    --with github.com/mholt/caddy-l4@v0.1.3
 
 FROM caddy:${CADDY_VERSION}-alpine
 
@@ -34,8 +34,8 @@ COPY --from=builder /usr/bin/caddy /usr/bin/caddy
 
 ARG CADDY_VERSION
 LABEL org.opencontainers.image.source="https://github.com/adriankent/caddy-cloudflare" \
-      org.opencontainers.image.title="Caddy with Cloudflare DNS" \
-      org.opencontainers.image.description="Caddy ${CADDY_VERSION} built with the caddy-dns/cloudflare module, for issuing certificates over the ACME DNS-01 challenge. Use this when your hostnames cannot answer an HTTP-01 challenge -- internal-only names, split-horizon DNS, or anything not publicly resolvable. Stock caddy cannot do this: without the module, a Caddyfile containing 'acme_dns cloudflare' or 'dns cloudflare' fails to adapt at startup. This image is otherwise unmodified upstream Caddy on Alpine, same entrypoint and same layout, with no config baked in. USAGE: mount your Caddyfile at /etc/caddy/Caddyfile and set CLOUDFLARE_API_TOKEN (a Cloudflare API token with Zone:DNS:Edit on the relevant zones) plus CLOUDFLARE_EMAIL. Persist /data (certificates and ACME account keys -- losing it forces re-issuance and can hit rate limits) and /config. Ports 80 and 443. Tags are exact Caddy versions and there is deliberately no 'latest', so a redeploy cannot silently change your reverse proxy. Built by GitHub Actions from a pinned Dockerfile; the only build input is CADDY_VERSION." \
+      org.opencontainers.image.title="Caddy with Cloudflare DNS and Layer 4 TCP proxying" \
+      org.opencontainers.image.description="Caddy ${CADDY_VERSION} built with the caddy-dns/cloudflare and mholt/caddy-l4 modules, for forwarding TCP and issuing certificates over the ACME DNS-01 challenge. Use this when your hostnames cannot answer an HTTP-01 challenge -- internal-only names, split-horizon DNS, or anything not publicly resolvable. Stock caddy cannot do this: without the module, a Caddyfile containing 'acme_dns cloudflare' or 'dns cloudflare' fails to adapt at startup. This image is otherwise unmodified upstream Caddy on Alpine, same entrypoint and same layout, with no config baked in. USAGE: mount your Caddyfile at /etc/caddy/Caddyfile and set CLOUDFLARE_API_TOKEN (a Cloudflare API token with Zone:DNS:Edit on the relevant zones) plus CLOUDFLARE_EMAIL. Persist /data (certificates and ACME account keys -- losing it forces re-issuance and can hit rate limits) and /config. Ports 80 and 443. Tags are exact Caddy versions and there is deliberately no 'latest', so a redeploy cannot silently change your reverse proxy. Built by GitHub Actions from a pinned Dockerfile; the only build input is CADDY_VERSION." \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.url="https://caddyserver.com" \
       org.opencontainers.image.documentation="https://github.com/caddy-dns/cloudflare" \
